@@ -31,12 +31,20 @@ pub(super) struct LastLayout {
     pub(super) cursor_bounds: Option<Bounds<Pixels>>,
     pub(super) text_align: TextAlign,
     pub(super) content_width: Pixels,
+    /// Lime Code: the blank rows (view zones) above each line of `lines`.
+    /// Every place that stacks the visible lines adds them before a line.
+    pub(super) spacers: Rc<Vec<usize>>,
 }
 
 impl LastLayout {
     pub(crate) fn line(&self, row: usize) -> Option<&LineLayout> {
         let pos = self.visible_buffer_lines.binary_search(&row).ok()?;
         self.lines.get(pos)
+    }
+
+    /// The blank rows above the `ix`th visible line.
+    pub(super) fn spacer_rows(&self, ix: usize) -> isize {
+        self.spacers.get(ix).copied().unwrap_or(0) as isize
     }
 
     pub(super) fn local_row_y(&self, row_offset: isize) -> Pixels {

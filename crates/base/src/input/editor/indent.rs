@@ -126,11 +126,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let mut row_offset: isize = 0;
         let mut last_indents = vec![];
 
-        for (&buffer_line, line_layout) in last_layout
+        for (spacer_ix, (&buffer_line, line_layout)) in last_layout
             .visible_buffer_lines
             .iter()
             .zip(last_layout.lines.iter())
+            .enumerate()
         {
+            // Lime Code: blank rows (view zones) above this line.
+            row_offset += last_layout.spacer_rows(spacer_ix);
             let offset_y = last_layout.local_row_y(row_offset);
             let line = state.text.slice_line(buffer_line);
             let mut current_indents = vec![];

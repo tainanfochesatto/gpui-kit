@@ -126,9 +126,16 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .nearest_visible_display_row(display_point.row)
             });
         let max_display_row = self.display_map.display_row_count().saturating_sub(1);
-        let target_display_row = current_display_row
+        let mut target_display_row = current_display_row
             .saturating_add_signed(move_lines)
             .min(max_display_row);
+        // Lime Code: a blank row (view zone) maps to the line below it, so
+        // moving up onto one would stay put: skip over them instead.
+        if move_lines < 0 {
+            while target_display_row > 0 && self.display_map.is_spacer_row(target_display_row) {
+                target_display_row -= 1;
+            }
+        }
         let target_wrap_row = self
             .display_map
             .display_row_to_wrap_row(target_display_row)

@@ -29,6 +29,14 @@ use crate::input::rope_ext::RopeExt as _;
 pub struct DisplayMap {
     wrap_map: WrapMap,
     fold_map: FoldMap,
+    /// Lime Code: blank rows above buffer lines (VSCode's view zones), as
+    /// (buffer line, rows), sorted by line. A line past the last one puts
+    /// its rows after the end of the text.
+    spacers: Vec<(usize, usize)>,
+    /// The same rows placed above folded rows (fold row, rows), sorted:
+    /// worked out again whenever the text, wrapping or folds change.
+    spacer_fold_rows: Vec<(usize, usize)>,
+    spacer_total: usize,
 }
 
 impl DisplayMap {
@@ -36,7 +44,118 @@ impl DisplayMap {
         Self {
             wrap_map: WrapMap::new(font, font_size, wrap_width),
             fold_map: FoldMap::new(),
+            spacers: Vec::new(),
+            spacer_fold_rows: Vec::new(),
+            spacer_total: 0,
         }
+    }
+
+    // ==================== Spacer rows (Lime Code) ====================
+    //
+    // A third layer on top of wrapping and folding: blank rows inserted above
+    // some buffer lines, like VSCode's view zones. Each is a whole row,
+    // `line_height` tall like every other one, so the editor's rule that
+    // display rows are uniformly tall still holds: only the mapping between
+    // "folded rows" (what `FoldMap` calls display rows) and display rows
+    // changes. A spacer row maps back to the line below it.
+
+    /// Replaces the blank rows: `rows` above each buffer line `line`. Lines
+    /// past the end put their rows after the last line.
+    pub fn set_spacers(&mut self, spacers: impl IntoIterator<Item = (usize, usize)>) {
+        let mut spacers: Vec<(usize, usize)> =
+            spacers.into_iter().filter(|(_, rows)| *rows > 0).collect();
+        spacers.sort_by_key(|(line, _)| *line);
+        // Several entries for one line add up.
+        spacers.dedup_by(|next, kept| {
+            if next.0 == kept.0 {
+                kept.1 += next.1;
+                true
+            } else {
+                false
+            }
+        });
+        if spacers != self.spacers {
+            self.spacers = spacers;
+            self.rebuild_spacers();
+        }
+    }
+
+    /// The blank rows right above buffer line `line`.
+    pub fn spacer_rows_above(&self, line: usize) -> usize {
+        self.spacers
+            .binary_search_by_key(&line, |(l, _)| *l)
+            .map(|ix| self.spacers[ix].1)
+            .unwrap_or(0)
+    }
+
+    /// The blank rows after the last line.
+    pub fn trailing_spacer_rows(&self) -> usize {
+        let count = self.buffer_line_count();
+        self.spacers
+            .iter()
+            .filter(|(line, _)| *line >= count)
+            .map(|(_, rows)| rows)
+            .sum()
+    }
+
+    /// Every blank row.
+    pub fn spacer_row_count(&self) -> usize {
+        self.spacer_total
+    }
+
+    /// Whether display row `row` is a blank row.
+    pub fn is_spacer_row(&self, row: usize) -> bool {
+        self.display_to_fold_row(row).1
+    }
+
+    fn rebuild_spacers(&mut self) {
+        let line_count = self.wrap_map.buffer_line_count();
+        let fold_count = self.fold_map.display_row_count();
+        let mut rows: Vec<(usize, usize)> = Vec::with_capacity(self.spacers.len());
+        for &(line, count) in &self.spacers {
+            let fold_row = if line >= line_count {
+                fold_count
+            } else {
+                let wrap_row = self.wrap_map.buffer_line_to_first_wrap_row(line);
+                self.fold_map.nearest_visible_display_row(wrap_row)
+            };
+            match rows.last_mut() {
+                Some(last) if last.0 == fold_row => last.1 += count,
+                _ => rows.push((fold_row, count)),
+            }
+        }
+        self.spacer_total = rows.iter().map(|(_, count)| count).sum();
+        self.spacer_fold_rows = rows;
+    }
+
+    /// The display row of folded row `fold_row`: moved down by the blank
+    /// rows above it, its own included.
+    fn fold_to_display_row(&self, fold_row: usize) -> usize {
+        let above: usize = self
+            .spacer_fold_rows
+            .iter()
+            .take_while(|(row, _)| *row <= fold_row)
+            .map(|(_, count)| count)
+            .sum();
+        fold_row + above
+    }
+
+    /// The folded row of display row `row`, and whether `row` is a blank
+    /// row (then the folded row is the one below it, clamped to the last).
+    fn display_to_fold_row(&self, row: usize) -> (usize, bool) {
+        let mut above = 0;
+        for &(fold_row, count) in &self.spacer_fold_rows {
+            let start = fold_row + above;
+            if row < start {
+                return (row - above, false);
+            }
+            if row < start + count {
+                let last = self.fold_map.display_row_count().saturating_sub(1);
+                return (fold_row.min(last), true);
+            }
+            above += count;
+        }
+        (row - above, false)
     }
 
     // ==================== Core Coordinate Mapping ====================
@@ -47,11 +166,11 @@ impl DisplayMap {
         let wrap_pos = self.wrap_map.buffer_pos_to_wrap_pos(pos);
 
         // Wrap → Display
-        if let Some(display_row) = self.fold_map.wrap_row_to_display_row(wrap_pos.row) {
+        if let Some(display_row) = self.wrap_row_to_display_row(wrap_pos.row) {
             DisplayPoint::new(display_row, wrap_pos.col)
         } else {
             // Cursor is in a folded region, find nearest visible row
-            let display_row = self.fold_map.nearest_visible_display_row(wrap_pos.row);
+            let display_row = self.nearest_visible_display_row(wrap_pos.row);
             DisplayPoint::new(display_row, 0) // Column 0 at fold boundary
         }
     }
@@ -59,7 +178,7 @@ impl DisplayMap {
     /// Convert display position to buffer position
     pub fn display_pos_to_buffer_pos(&self, pos: DisplayPoint) -> BufferPoint {
         // Display → Wrap
-        let wrap_row = self.fold_map.display_row_to_wrap_row(pos.row).unwrap_or(0);
+        let wrap_row = self.display_row_to_wrap_row(pos.row).unwrap_or(0);
 
         // Wrap → Buffer
         let wrap_pos = WrapPoint::new(wrap_row, pos.col);
@@ -69,16 +188,13 @@ impl DisplayMap {
     /// Get total number of visible display rows
     #[inline]
     pub fn display_row_count(&self) -> usize {
-        self.fold_map.display_row_count()
+        self.fold_map.display_row_count() + self.spacer_total
     }
 
     /// Get the buffer line for a given display row
     pub fn display_row_to_buffer_line(&self, display_row: usize) -> usize {
         // Display → Wrap
-        let wrap_row = self
-            .fold_map
-            .display_row_to_wrap_row(display_row)
-            .unwrap_or(0);
+        let wrap_row = self.display_row_to_wrap_row(display_row).unwrap_or(0);
 
         // Wrap → Buffer line
         self.wrap_map.wrap_row_to_buffer_line(wrap_row)
@@ -95,7 +211,7 @@ impl DisplayMap {
         let mut last_display_row = None;
 
         for wrap_row in wrap_row_range {
-            if let Some(display_row) = self.fold_map.wrap_row_to_display_row(wrap_row) {
+            if let Some(display_row) = self.wrap_row_to_display_row(wrap_row) {
                 if first_display_row.is_none() {
                     first_display_row = Some(display_row);
                 }
@@ -123,7 +239,7 @@ impl DisplayMap {
             Some(range) => range.start,
             None => {
                 let wrap_row = self.wrap_map.buffer_line_to_first_wrap_row(line);
-                self.fold_map.nearest_visible_display_row(wrap_row)
+                self.nearest_visible_display_row(wrap_row)
             }
         }
     }
@@ -194,16 +310,29 @@ impl DisplayMap {
     /// Must be called with the OLD text (before replacement) and the edit range/new_text
     /// so we can compute which old lines were affected.
     pub fn adjust_folds_for_edit(&mut self, old_text: &Rope, range: &Range<usize>, new_text: &str) {
-        if self.fold_map.folded_ranges().is_empty() && self.fold_map.fold_candidates().is_empty() {
-            return;
-        }
-
         let edit_start_line = old_text.offset_to_point(range.start).row;
         let edit_end_line = old_text.offset_to_point(range.end.min(old_text.len())).row;
 
         let old_lines_in_range = edit_end_line.saturating_sub(edit_start_line);
         let new_lines_in_range = new_text.chars().filter(|c| *c == '\n').count();
         let line_delta = new_lines_in_range as isize - old_lines_in_range as isize;
+
+        // Lime Code: blank rows stay above the same text. Those above a line
+        // after the edit move with it; those inside the edited lines stay
+        // where they were (the owner reworks them after an edit anyway).
+        if line_delta != 0 && !self.spacers.is_empty() {
+            for (line, _) in &mut self.spacers {
+                if *line > edit_end_line {
+                    *line = (*line as isize + line_delta).max(edit_start_line as isize + 1) as usize;
+                }
+            }
+            let spacers = std::mem::take(&mut self.spacers);
+            self.set_spacers(spacers);
+        }
+
+        if self.fold_map.folded_ranges().is_empty() && self.fold_map.fold_candidates().is_empty() {
+            return;
+        }
 
         self.fold_map
             .adjust_folds_for_edit(edit_start_line, edit_end_line, line_delta);
@@ -319,6 +448,10 @@ impl DisplayMap {
             self.fold_map
                 .mark_dirty_with_wrap_count(self.wrap_map.wrap_row_count());
         }
+        // Lime Code: the blank rows follow the rows they sit above.
+        if !self.spacers.is_empty() || !self.spacer_fold_rows.is_empty() {
+            self.rebuild_spacers();
+        }
     }
 
     // ==================== Wrap Display Point Operations ====================
@@ -365,26 +498,27 @@ impl DisplayMap {
     /// Returns None if the wrap row is folded.
     #[inline]
     pub fn wrap_row_to_display_row(&self, wrap_row: usize) -> Option<usize> {
-        self.fold_map.wrap_row_to_display_row(wrap_row)
+        self.fold_map
+            .wrap_row_to_display_row(wrap_row)
+            .map(|row| self.fold_to_display_row(row))
     }
 
     /// Find the nearest visible display row for a given wrap row.
     #[inline]
     pub fn nearest_visible_display_row(&self, wrap_row: usize) -> usize {
-        self.fold_map.nearest_visible_display_row(wrap_row)
+        self.fold_to_display_row(self.fold_map.nearest_visible_display_row(wrap_row))
     }
 
     /// Convert a display row to a wrap row.
     #[inline]
+    /// A blank row maps to the row below it.
     pub fn display_row_to_wrap_row(&self, display_row: usize) -> Option<usize> {
-        self.fold_map.display_row_to_wrap_row(display_row)
+        let (fold_row, _) = self.display_to_fold_row(display_row);
+        self.fold_map.display_row_to_wrap_row(fold_row)
     }
 
     pub(crate) fn display_row_column_to_offset(&self, display_row: usize, column: usize) -> usize {
-        let wrap_row = self
-            .fold_map
-            .display_row_to_wrap_row(display_row)
-            .unwrap_or(0);
+        let wrap_row = self.display_row_to_wrap_row(display_row).unwrap_or(0);
         self.wrap_map
             .wrapper()
             .display_point_to_offset(WrapDisplayPoint::new(wrap_row, 0, column))

@@ -800,6 +800,32 @@ impl<M: InputModeKind> InputBaseState<M> {
         &self.display_map
     }
 
+    /// Lime Code: VSCode's view zones. Puts `rows` blank rows above each
+    /// buffer line `line` (a line past the last one puts them after the end),
+    /// replacing the previous ones. They are as tall as any other row and
+    /// hold no text: the caret skips them and a click on one goes to the
+    /// line below. Draw their content over the editor at
+    /// [`Self::display_row_for_line`].
+    pub fn set_view_zones(
+        &mut self,
+        zones: impl IntoIterator<Item = (usize, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.display_map.set_spacers(zones);
+        cx.notify();
+    }
+
+    /// Lime Code: the display row buffer line `line` is drawn on, below its
+    /// view zones (its first row when it wraps). Rows are
+    /// [`Self::line_height`] tall, so its top is this times the line height
+    /// plus [`Self::scroll_y_f64`].
+    pub fn display_row_for_line(&self, line: usize) -> usize {
+        if line >= self.display_map.buffer_line_count() {
+            return self.display_map.display_row_count();
+        }
+        self.display_map.buffer_line_to_display_row(line)
+    }
+
     /// Wrap the text for `font`, `font_size` and `width` before the first
     /// layout, so that [`DisplayMap::wrap_row_count`] is known on the first frame.
     ///
@@ -1283,6 +1309,8 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let mut row_offset: isize = 0;
         for (vi, line) in last_layout.lines.iter().enumerate() {
+            // Lime Code: blank rows (view zones) above this line.
+            row_offset += last_layout.spacer_rows(vi);
             let buffer_line = last_layout.visible_buffer_lines[vi];
             if buffer_line == target_row {
                 let y_offset = last_layout.local_row_y(row_offset);
@@ -3932,6 +3960,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             .zip(last_layout.visible_buffer_lines.iter())
             .enumerate()
         {
+            // Lime Code: blank rows (view zones) above this line.
+            row_offset += last_layout.spacer_rows(vi);
             let line_start_offset = last_layout.visible_line_byte_offsets[vi];
             let y_offset = last_layout.local_row_y(row_offset);
 
@@ -5342,6 +5372,8 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 break;
             }
 
+            // Lime Code: blank rows (view zones) above this line.
+            row_offset += last_layout.spacer_rows(vi);
             let y_offset = last_layout.local_row_y(row_offset);
             let buffer_line = last_layout.visible_buffer_lines[vi];
             let index_offset = last_layout.visible_line_byte_offsets[vi];
@@ -5398,6 +5430,8 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
 
         let mut row_offset: usize = 0;
         for (vi, line) in last_layout.lines.iter().enumerate() {
+            // Lime Code: blank rows (view zones) above this line.
+            row_offset += last_layout.spacer_rows(vi) as usize;
             let offset = last_layout.visible_line_byte_offsets[vi];
             let line_top = last_layout.line_height * (row_offset as f32);
             let line_point = inner_point - gpui::point(px(0.), line_top);
@@ -5657,6 +5691,82 @@ impl<M: InputModeKind> InputBaseState<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lime Code: view zones are blank display rows above buffer lines.
+    #[gpui::test]
+    fn view_zones_add_blank_rows_above_lines(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            crate::input::EditorState::new(window, cx).default_value("a\nb\nc\nd")
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.update(cx, |state, cx| state.set_view_zones([(1, 2), (3, 1), (9, 1)], cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.read_with(cx, |state, _| {
+            let map = state.display_map();
+            assert_eq!(map.display_row_count(), 4 + 4);
+            assert_eq!(state.display_row_for_line(0), 0);
+            assert_eq!(state.display_row_for_line(1), 3);
+            assert_eq!(state.display_row_for_line(2), 4);
+            assert_eq!(state.display_row_for_line(3), 6);
+            assert!(!map.is_spacer_row(0));
+            assert!(map.is_spacer_row(1) && map.is_spacer_row(2) && map.is_spacer_row(5));
+            assert!(map.is_spacer_row(7), "after the last line");
+            // A blank row belongs to the line below it.
+            assert_eq!(map.display_row_to_buffer_line(1), 1);
+            assert_eq!(map.display_row_to_buffer_line(5), 3);
+            assert_eq!(map.spacer_rows_above(1), 2);
+            assert_eq!(map.trailing_spacer_rows(), 1);
+            // The content is taller by the blank rows.
+            let line_height = f64::from(f32::from(state.line_height().unwrap()));
+            assert!(state.content_height_f64() >= 8.0 * line_height);
+        });
+        // Clearing them puts the lines back.
+        state.update(cx, |state, cx| state.set_view_zones([], cx));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.display_map().display_row_count(), 4);
+            assert_eq!(state.display_row_for_line(3), 3);
+        });
+    }
+
+    /// Lime Code: the text moves down below view zones, and the caret
+    /// steps over them.
+    #[gpui::test]
+    fn view_zones_move_text_and_caret_skips_them(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            crate::input::EditorState::new(window, cx).default_value("a\nb\nc")
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let top_of_line_1 = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_cursor_position(Position::new(1, 0), window, cx);
+                    state.focus(window, cx);
+                })
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            state.read_with(cx, |state, _| {
+                let line_height = state.line_height().unwrap();
+                (
+                    (state.last_layout.as_ref().unwrap().cursor_bounds.unwrap().top()
+                        - state.input_bounds().top())
+                        / line_height,
+                    line_height,
+                )
+            })
+        };
+        let (before, _) = top_of_line_1(cx);
+        state.update(cx, |state, cx| state.set_view_zones([(1, 2)], cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (after, _) = top_of_line_1(cx);
+        assert!((after - before - 2.0).abs() < 0.01, "{before} -> {after}");
+        // Up from line 1 goes to line 0, past the blank rows.
+        cx.update(|window, cx| state.update(cx, |state, cx| state.up(&MoveUp, window, cx)));
+        state.read_with(cx, |state, _| assert_eq!(state.cursor_position().line, 0));
+        cx.update(|window, cx| state.update(cx, |state, cx| state.down(&MoveDown, window, cx)));
+        state.read_with(cx, |state, _| assert_eq!(state.cursor_position().line, 1));
+    }
 
     #[gpui::test]
     fn test_set_value_waits_for_the_first_layout(cx: &mut TestAppContext) {

@@ -1053,7 +1053,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         let line_height_f64 = f64::from(f32::from(line_height));
-        let total_wrapped_lines = state.display_map.wrap_row_count();
+        // Lime Code: blank rows (view zones) add to the content's height.
+        let total_wrapped_lines =
+            state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
         let empty_bottom = empty_bottom_height(
             state.is_code_editor(),
             state.scroll_beyond_last_line,
@@ -1347,11 +1349,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         let mut row_offset: isize = 0;
         let mut corners = Vec::new();
-        for (&line_offset, line) in last_layout
+        for (spacer_ix, (&line_offset, line)) in last_layout
             .visible_line_byte_offsets
             .iter()
             .zip(last_layout.lines.iter())
+            .enumerate()
         {
+            // Lime Code: blank rows (view zones) above this line.
+            row_offset += last_layout.spacer_rows(spacer_ix);
             let mut offset = line_offset;
             for (row, shaped) in line.wrapped_lines.iter().enumerate() {
                 let y = last_layout.local_row_y(row_offset);
@@ -1642,11 +1647,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let end_line = state.display_map.display_row_to_buffer_line(last_display);
 
         // Viewport-local y of the top of the first visible buffer line.
+        // Lime Code: of its blank rows (view zones) when it has some, since
+        // the lines are stacked with their blank rows above them.
         let anchor_display_row = match state
             .display_map
             .buffer_line_to_display_row_range(start_line)
         {
-            Some(range) => range.start,
+            Some(range) => {
+                range.start - state.display_map.spacer_rows_above(start_line).min(range.start)
+            }
             None => first_display,
         };
         let visible_top =
@@ -1974,11 +1983,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let mut infos = Vec::with_capacity(last_layout.visible_buffer_lines.len());
             let mut row_offset: isize = 0;
 
-            for (line, &buffer_line) in last_layout
+            for (spacer_ix, (line, &buffer_line)) in last_layout
                 .lines
                 .iter()
                 .zip(last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
+                // Lime Code: blank rows (view zones) above this line.
+                row_offset += last_layout.spacer_rows(spacer_ix);
                 if state.display_map.is_fold_candidate(buffer_line) {
                     let is_folded = state.display_map.is_folded_at(buffer_line);
                     infos.push(FoldInfo {
@@ -2105,11 +2117,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let mut folded = Vec::new();
             let mut row_offset: isize = 0;
             let mut ghost_offset = px(0.);
-            for (line, &buffer_line) in last_layout
+            for (spacer_ix, (line, &buffer_line)) in last_layout
                 .lines
                 .iter()
                 .zip(last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
+                // Lime Code: blank rows (view zones) above this line.
+                row_offset += last_layout.spacer_rows(spacer_ix);
                 let rows = line.wrapped_lines.len();
                 let top = last_layout.local_row_y(row_offset) + ghost_offset;
                 if state.display_map.is_folded_at(buffer_line)
@@ -2770,6 +2785,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let mut placements = Vec::new();
         let mut row_offset: isize = 0;
         for (ix, &row) in layout.visible_buffer_lines.iter().enumerate() {
+            // Lime Code: blank rows (view zones) above this line.
+            row_offset += layout.spacer_rows(ix);
             let y = layout.local_row_y(row_offset);
             let start = state.text.line_start_offset(row);
             let end = state.text.line_end_offset(row);
@@ -3527,6 +3544,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             )
         };
 
+        let spacers: Vec<usize> = visible_buffer_lines
+            .iter()
+            .map(|&line| state.display_map.spacer_rows_above(line))
+            .collect();
         let mut last_layout = LastLayout {
             visible_range,
             visible_buffer_lines,
@@ -3539,6 +3560,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             wrapping_indent,
             line_number_width,
             space_width,
+            spacers: Rc::new(spacers),
             lines: Rc::new(vec![]),
             cursor_bounds: None,
             text_align: state.text_align,
@@ -3716,7 +3738,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
 
-        let total_wrapped_lines = state.display_map.wrap_row_count();
+        // Lime Code: blank rows (view zones) add to the content's height.
+        let total_wrapped_lines =
+            state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
         let empty_bottom_height = empty_bottom_height(
             state.is_code_editor(),
             state.scroll_beyond_last_line,
@@ -4117,10 +4141,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             let mut row_offset: isize = 0;
 
             // Each item is the normal lines.
-            for ((_, rows), &buffer_line) in line_numbers
+            for (spacer_ix, ((_, rows), &buffer_line)) in line_numbers
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
+                // Lime Code: blank rows (view zones) above this line.
+                row_offset += prepaint.last_layout.spacer_rows(spacer_ix);
                 let is_active = prepaint.active_row == Some(buffer_line);
                 let p = point(
                     input_bounds.origin.x,
@@ -4169,12 +4196,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             // and text so a highlighted range sits under them instead of covering them.
             let mut row_offset: isize = 0;
             let mut ghost_offset = px(0.);
-            for (line, &buffer_line) in prepaint
+            for (spacer_ix, (line, &buffer_line)) in prepaint
                 .last_layout
                 .lines
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
+                // Lime Code: blank rows (view zones) above this line.
+                row_offset += prepaint.last_layout.spacer_rows(spacer_ix);
                 let p = point(
                     origin.x + prepaint.last_layout.line_number_width + scroll_offset,
                     origin.y + prepaint.last_layout.local_row_y(row_offset) + ghost_offset,
@@ -4248,12 +4278,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             // Track the y-position of the cursor row for positioning the first line suffix
             let mut cursor_row_y = None;
 
-            for (line, &buffer_line) in prepaint
+            for (spacer_ix, (line, &buffer_line)) in prepaint
                 .last_layout
                 .lines
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
+                // Lime Code: blank rows (view zones) above this line.
+                row_offset += prepaint.last_layout.spacer_rows(spacer_ix);
                 let row = buffer_line;
                 let line_y = origin.y + prepaint.last_layout.local_row_y(row_offset) + ghost_offset;
                 let p = point(
@@ -4344,10 +4377,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             window.paint_quad(fill(gutter_bounds, gutter_bg));
 
             // Each item is the normal lines.
-            for ((line_no, rows), &buffer_line) in line_numbers
+            for (spacer_ix, ((line_no, rows), &buffer_line)) in line_numbers
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
+                // Lime Code: blank rows (view zones) above this line.
+                row_offset += prepaint.last_layout.spacer_rows(spacer_ix);
                 let p = point(
                     input_bounds.origin.x,
                     origin.y + prepaint.last_layout.local_row_y(row_offset) + ghost_offset,
@@ -7743,6 +7779,7 @@ mod tests {
                     cursor_bounds: None,
                     text_align: gpui::TextAlign::Left,
                     content_width: px(800.),
+                    spacers: Rc::new(Vec::new()),
                 };
                 for k in 0..30_usize {
                     let row = first_display + k;

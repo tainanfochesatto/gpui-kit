@@ -2302,6 +2302,7 @@ mod tests {
             cursor_bounds: None,
             text_align: TextAlign::Left,
             content_width: px(0.),
+            spacers: Rc::new(Vec::new()),
         }
     }
 
@@ -2636,6 +2637,7 @@ mod tests {
             cursor_bounds: None,
             text_align: TextAlign::Left,
             content_width: px(0.),
+            spacers: Rc::new(Vec::new()),
         };
 
         assert_eq!(
