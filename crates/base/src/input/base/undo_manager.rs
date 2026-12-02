@@ -1,3 +1,5 @@
+use std::{cell::RefCell, rc::Rc};
+
 use super::auto_close::AutoClosedPairs;
 use crate::input::change::Change;
 
@@ -372,6 +374,104 @@ impl UndoManager {
     #[cfg(test)]
     pub(super) fn undo_count(&self) -> usize {
         self.undo_transactions.len()
+    }
+}
+
+/// Lime Code: the undo history an editor records into, which several
+/// editors showing the same text can share, as VSCode's editors on one file
+/// share its model's history: an undo in either one undoes the last edit,
+/// wherever it was made. See `InputBaseState::share_undo_history`.
+///
+/// The methods are `UndoManager`'s, each borrowing it for the call only.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedUndoManager(Rc<RefCell<UndoManager>>);
+
+impl SharedUndoManager {
+    pub(super) fn new() -> Self {
+        Self(Rc::new(RefCell::new(UndoManager::new())))
+    }
+
+    /// Whether `self` and `other` are the same history.
+    pub(super) fn is_shared_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn take_pending_intent(&self) -> Option<EditIntent> {
+        self.0.borrow_mut().take_pending_intent()
+    }
+
+    pub(super) fn set_pending_intent(&self, intent: EditIntent) {
+        self.0.borrow_mut().set_pending_intent(intent)
+    }
+
+    pub(super) fn record_transaction(&self, change: Change, intent: EditIntent) -> bool {
+        self.0.borrow_mut().record_transaction(change, intent)
+    }
+
+    pub(super) fn begin_transaction(&self) {
+        self.0.borrow_mut().begin_transaction()
+    }
+
+    pub(super) fn begin_transaction_with(&self, intent: EditIntent) {
+        self.0.borrow_mut().begin_transaction_with(intent)
+    }
+
+    pub(super) fn commit_transaction(&self) {
+        self.0.borrow_mut().commit_transaction()
+    }
+
+    pub(super) fn record_selections(
+        &self,
+        before: Vec<CursorSelection>,
+        after: Vec<CursorSelection>,
+    ) {
+        self.0.borrow_mut().record_selections(before, after)
+    }
+
+    pub(super) fn record_auto_closed_pairs(&self, before: AutoClosedPairs, after: AutoClosedPairs) {
+        self.0.borrow_mut().record_auto_closed_pairs(before, after)
+    }
+
+    pub(super) fn record_auto_closed_pairs_after(&self, after: AutoClosedPairs) {
+        self.0.borrow_mut().record_auto_closed_pairs_after(after)
+    }
+
+    pub(super) fn has_open_transaction(&self) -> bool {
+        self.0.borrow().has_open_transaction()
+    }
+
+    pub(super) fn break_transaction_coalescing(&self) {
+        self.0.borrow_mut().break_transaction_coalescing()
+    }
+
+    pub(super) fn is_ignoring(&self) -> bool {
+        self.0.borrow().is_ignoring()
+    }
+
+    pub(super) fn set_ignoring(&self, ignoring: bool) {
+        self.0.borrow_mut().set_ignoring(ignoring)
+    }
+
+    pub(super) fn clear(&self) {
+        self.0.borrow_mut().clear()
+    }
+
+    pub(super) fn undo(&self) -> Option<Replay> {
+        self.0.borrow_mut().undo()
+    }
+
+    pub(super) fn redo(&self) -> Option<Replay> {
+        self.0.borrow_mut().redo()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_undos(&self) -> bool {
+        self.0.borrow().has_undos()
+    }
+
+    #[cfg(test)]
+    pub(super) fn undo_count(&self) -> usize {
+        self.0.borrow().undo_count()
     }
 }
 

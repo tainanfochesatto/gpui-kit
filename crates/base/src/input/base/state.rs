@@ -35,7 +35,7 @@ use super::{
     kind::InputModeKind,
     mask_pattern::normalize_number_input,
     mode::LayoutMode,
-    undo_manager::{EditIntent, UndoManager},
+    undo_manager::{EditIntent, SharedUndoManager},
 };
 use crate::ScrollbarPlacement;
 use crate::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
@@ -446,7 +446,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) mode: LayoutMode,
     pub(super) text: Rope,
     pub(super) display_map: DisplayMap,
-    pub(super) undo_manager: UndoManager,
+    pub(super) undo_manager: SharedUndoManager,
     pub(super) inline_tokens: Option<Box<super::inline_tokens::InlineTokenStore>>,
     pub(super) pending_token: Option<super::InlineToken>,
     pub(super) replaying_history: bool,
@@ -978,7 +978,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     fn new_in_mode(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let blink_cursor = cx.new(BlinkCursor::new);
-        let undo_manager = UndoManager::new();
+        let undo_manager = SharedUndoManager::new();
 
         let _subscriptions = vec![
             // Key bindings can consume events before on_key_down. Observe input
@@ -1327,6 +1327,36 @@ impl<M: InputModeKind> InputBaseState<M> {
             row_offset += line.wrapped_lines.len() as isize;
         }
         (0, 0, None)
+    }
+
+    /// Lime Code: from now on, record this editor's edits into `other`'s
+    /// undo history, and undo and redo from it: two editors showing the same
+    /// text (one file open twice) then have one history, as VSCode's editors
+    /// on a file share its model's. An undo in either one undoes the last
+    /// edit, wherever it was made.
+    ///
+    /// The texts must be equal when this is called and kept equal after:
+    /// an edit made in one editor is applied to the other inside
+    /// [`Self::without_undo_history`], so it is recorded once. This editor's
+    /// own history is dropped.
+    pub fn share_undo_history(&mut self, other: &Self) {
+        if self.undo_manager.is_shared_with(&other.undo_manager) {
+            return;
+        }
+        self.undo_manager = other.undo_manager.clone();
+        // An edit here doesn't merge into the other editor's last typing.
+        self.undo_manager.break_transaction_coalescing();
+    }
+
+    /// Lime Code: run `f` without recording its edits in the undo history:
+    /// for an edit replayed from an editor that shares the history
+    /// ([`Self::share_undo_history`]) and already recorded it.
+    pub fn without_undo_history<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was_ignoring = self.undo_manager.is_ignoring();
+        self.undo_manager.set_ignoring(true);
+        let result = f(self);
+        self.undo_manager.set_ignoring(was_ignoring);
+        result
     }
 
     /// Set the value of the input field: plain text, or [`InputContent`] to
@@ -5726,6 +5756,45 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert_eq!(state.display_map().display_row_count(), 4);
             assert_eq!(state.display_row_for_line(3), 3);
+        });
+    }
+
+    /// Lime Code: two editors sharing one undo history undo each other's
+    /// edits, each recorded once.
+    #[gpui::test]
+    fn shared_undo_history_undoes_the_other_editors_edits(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (a, cx) = cx.add_window_view(|window, cx| {
+            crate::input::EditorState::new(window, cx).default_value("abc")
+        });
+        let b = cx.update(|window, cx| {
+            cx.new(|cx| crate::input::EditorState::new(window, cx).default_value("abc"))
+        });
+        cx.update(|window, cx| {
+            b.update(cx, |b, cx| b.share_undo_history(a.read(cx)));
+            // Typed in `a`, replayed in `b` without recording it again.
+            a.update(cx, |a, cx| {
+                a.replace_text_in_ranges(&[(3..3, "d".to_string())], window, cx)
+            });
+            b.update(cx, |b, cx| {
+                b.without_undo_history(|b| {
+                    b.replace_text_in_ranges(&[(3..3, "d".to_string())], window, cx)
+                })
+            });
+            assert_eq!(a.read(cx).undo_manager.undo_count(), 1);
+            // Undone in `b`, replayed in `a`.
+            b.update(cx, |b, cx| b.undo(&Undo, window, cx));
+            assert_eq!(b.read(cx).value(), "abc");
+            a.update(cx, |a, cx| {
+                a.without_undo_history(|a| {
+                    a.replace_text_in_ranges(&[(3..4, String::new())], window, cx)
+                })
+            });
+            assert_eq!(a.read(cx).undo_manager.undo_count(), 0);
+            // Redone in `a`.
+            a.update(cx, |a, cx| a.redo(&Redo, window, cx));
+            assert_eq!(a.read(cx).value(), "abcd");
+            assert_eq!(b.read(cx).undo_manager.undo_count(), 1);
         });
     }
 
