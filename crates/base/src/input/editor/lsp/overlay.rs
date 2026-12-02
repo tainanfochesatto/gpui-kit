@@ -186,10 +186,10 @@ impl InputBaseState<EditorMode> {
         // Lime Code: the import a TypeScript completion adds only comes
         // with the resolved item. It goes in when that comes, as VSCode
         // does: only edits before the completion, and only if the text
-        // before it is still what their positions are in. When nothing was
-        // typed meanwhile it joins the completion's undo step, so one undo
-        // takes both back, as when VSCode has the import before accepting.
-        let inserted = self.text.clone();
+        // before it is still what their positions are in. It joins the last
+        // undo step, as VSCode adds it to the undo element still open: the
+        // completion's, or what was typed after it (one undo takes that
+        // and the import back, the next the completion).
         let had_edits = item
             .additional_text_edits
             .as_ref()
@@ -210,8 +210,7 @@ impl InputBaseState<EditorMode> {
                 let unchanged = start <= this.text.len()
                     && this.text.slice(0..start).to_string() == before.slice(0..start).to_string();
                 if !edits.is_empty() && unchanged {
-                    let join = this.text == inserted;
-                    this.apply_text_edits_joined(&edits, join, window, cx);
+                    this.apply_text_edits_joined(&edits, true, window, cx);
                 }
                 provider.completion_accepted(&item, window, cx);
             });

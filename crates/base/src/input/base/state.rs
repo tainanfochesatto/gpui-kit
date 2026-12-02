@@ -6030,6 +6030,32 @@ mod tests {
                 assert_eq!(state.undo_manager.undo_count(), 0);
             });
         });
+
+        // Typed on before the import came: it joins what was typed, as
+        // VSCode adds it to the open undo element. One undo takes the
+        // typing and the import back, the next the completion.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                let len = state.text.len();
+                state.set_selected_range(len..len, cx);
+                state.insert_completion(&item, len - 7..len, window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
+                assert_eq!(state.value(), "const a = 1;\nformatDate;");
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                assert_eq!(
+                    state.value(),
+                    "import { formatDate } from './util';\nconst a = 1;\nformatDate;"
+                );
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "const a = 1;\nformatDate");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "const a = 1;\nformatD");
+            });
+        });
     }
 
     /// Lime Code: a code action's edits apply as one undo step, with
@@ -12188,7 +12214,7 @@ mod tests {
                 for _ in 0..999 {
                     state.replace_text_in_range(None, "a", window, cx);
                 }
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
                 state.undo(&Undo, window, cx);
                 assert!(!state.text.to_string().contains('('));
                 assert!(!state.text.to_string().contains(')'));
@@ -12244,7 +12270,7 @@ mod tests {
         setup_cursors(&mut cx, &view.input, "|");
         cx.update(|window, cx| {
             view.input.update(cx, |state, cx| {
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
             });
         });
         assert_cursors(&mut cx, &view.input, "(|)");
@@ -12295,7 +12321,7 @@ mod tests {
         setup_cursors(&mut cx, &view.input, "|");
         cx.update(|window, cx| {
             view.input.update(cx, |state, cx| {
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
             });
         });
         assert_cursors(&mut cx, &view.input, "(|)");
@@ -12458,7 +12484,7 @@ mod tests {
                 assert_eq!(state.text().to_string(), "‹›");
                 state.set_value("", window, cx);
                 state.set_highlighter("unknown", cx);
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
                 assert_eq!(state.text().to_string(), "()");
             });
             second.update(cx, |state, cx| {
@@ -12486,7 +12512,7 @@ mod tests {
             let creations = Rc::new(Cell::new(0));
             set_language_provider(Rc::new(StringLanguages(creations.clone())), cx);
             view.input.update(cx, |state, cx| {
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
                 state.replace_text_in_range(None, "[", window, cx);
                 assert_eq!(state.text().to_string(), "([");
                 assert_eq!(
@@ -12551,7 +12577,7 @@ mod tests {
                     LanguageConfig::default().auto_close_before("w"),
                     cx,
                 );
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
             });
         });
         assert_cursors(&mut cx, &view.input, "(|)word");
@@ -12574,7 +12600,7 @@ mod tests {
                     ]),
                     cx,
                 );
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
                 state.replace_text_in_range(None, "[", window, cx);
             });
         });
@@ -12737,7 +12763,7 @@ mod tests {
                 state.replace_text_in_range(None, "/", window, cx);
                 state.replace_text_in_range(None, "*", window, cx);
                 state.set_selected_range(4..4, cx);
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
                 state.set_selected_range(2..2, cx);
                 state.replace_text_in_range(None, "*", window, cx);
                 state.replace_text_in_range(None, "/", window, cx);
@@ -12869,7 +12895,7 @@ mod tests {
             view.input.update(cx, |state, cx| {
                 state.set_value("\n", window, cx);
                 state.set_selected_range(0..0, cx);
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
             });
         });
         assert_cursors(&mut cx, &view.input, "(|");
@@ -12909,7 +12935,7 @@ mod tests {
         setup_cursors(&mut cx, &view.input, "|");
         cx.update(|window, cx| {
             view.input.update(cx, |state, cx| {
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
             });
         });
         assert_cursors(&mut cx, &view.input, "(|)");
@@ -13053,7 +13079,7 @@ mod tests {
         setup_cursors(&mut cx, &view.input, "|");
         cx.update(|window, cx| {
             view.input.update(cx, |state, cx| {
-                state.replace_text_in_range(None, "(", window, cx);
+                state.replace_text_in_range(None, ";", window, cx);
             });
         });
         // In comments every character is literal.
