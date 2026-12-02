@@ -4816,6 +4816,74 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Lime Code: apply the edits a `WorkspaceEdit` (a code action's) makes
+    /// to this document, as one undo step.
+    ///
+    /// As the protocol says, every position is in the text before any of
+    /// them, and edits that start at one place go in in the order given (two
+    /// imports added at the top). One overlapping an earlier edit is dropped:
+    /// the protocol forbids it. The cursor stays on the text it was on, as in
+    /// VSCode, rather than jumping to the end of an edit.
+    pub fn apply_text_edits(
+        &mut self,
+        edits: &[lsp_types::TextEdit],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut kept: Vec<(Range<usize>, String)> = Vec::new();
+        for edit in edits {
+            let start = self.text.position_to_offset(&edit.range.start);
+            let end = self.text.position_to_offset(&edit.range.end).max(start);
+            let overlaps_another = kept
+                .iter()
+                .any(|(range, _)| range.start != start && start < range.end && range.start < end);
+            if overlaps_another {
+                continue;
+            }
+            match kept.iter_mut().find(|(range, _)| range.start == start) {
+                // Applied one after the other, the second would land in the
+                // first's text: merged into one, in the order given. Two
+                // replacements of the same text overlap: the second goes.
+                Some(same) if same.0.is_empty() || start == end => {
+                    same.0.end = same.0.end.max(end);
+                    same.1.push_str(&edit.new_text);
+                }
+                Some(_) => {}
+                None => kept.push((start..end, edit.new_text.clone())),
+            }
+        }
+        if kept.is_empty() {
+            return;
+        }
+
+        // Where the selection's ends go: text inserted at one goes before
+        // it; one inside replaced text goes to where the new text starts.
+        kept.sort_by_key(|(range, _)| range.start);
+        let map = |offset: usize| {
+            let mut shift = 0isize;
+            for (range, text) in &kept {
+                if range.end <= offset {
+                    shift += text.len() as isize - range.len() as isize;
+                } else {
+                    if range.start < offset {
+                        return (range.start as isize + shift).max(0) as usize;
+                    }
+                    break;
+                }
+            }
+            (offset as isize + shift).max(0) as usize
+        };
+        let selected = self.selected_range();
+        let reversed = self.is_selection_reversed();
+        let after = map(selected.start)..map(selected.end);
+
+        self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        self.replace_text_in_ranges(&kept, window, cx);
+        let len = self.text.len();
+        let after = after.start.min(len)..after.end.min(len);
+        self.set_selected_range_with_direction(after, reversed, cx);
+    }
+
     /// Replacing the whole text can change how many digits the line-number gutter shows, and so
     /// the wrap width the next layout picks. Adopting that width before the new text is wrapped
     /// saves wrapping all of it again at that layout.
@@ -5847,6 +5915,53 @@ mod tests {
                 );
                 assert_eq!(state.selections.iter().count(), 1);
                 assert_eq!(state.cursor(), state.text.len());
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), text);
+            });
+        });
+    }
+
+    /// Lime Code: a code action's edits apply as one undo step, with
+    /// positions in the text before them, two insertions at one place in
+    /// order, an overlapping edit dropped, and the caret kept on its text.
+    #[gpui::test]
+    fn text_edits_apply_as_one_step(cx: &mut TestAppContext) {
+        use lsp_types::{Position, Range, TextEdit};
+        cx.update(crate::init);
+        let text = "void main() {\n  final s = jsonEncode(1);\n}";
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            crate::input::EditorState::new(window, cx).default_value(text)
+        });
+        let edit = |l1, c1, l2, c2, text: &str| {
+            TextEdit::new(
+                Range::new(Position::new(l1, c1), Position::new(l2, c2)),
+                text.to_string(),
+            )
+        };
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                // The caret on "jsonEncode", after "json".
+                let caret = text.find("Encode").unwrap();
+                state.set_selected_range(caret..caret, cx);
+                state.apply_text_edits(
+                    &[
+                        edit(0, 0, 0, 0, "import 'a';\n"),
+                        edit(0, 0, 0, 0, "import 'b';\n\n"),
+                        edit(1, 8, 1, 9, "t"),
+                        // Overlaps the edit before: dropped.
+                        edit(1, 7, 1, 10, "xyz"),
+                        edit(2, 1, 2, 1, "\n"),
+                    ],
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    state.value(),
+                    "import 'a';\nimport 'b';\n\nvoid main() {\n  final t = jsonEncode(1);\n}\n"
+                );
+                assert_eq!(state.selections.iter().count(), 1);
+                let value = state.value().to_string();
+                assert_eq!(state.cursor(), value.find("Encode").unwrap());
                 state.undo(&Undo, window, cx);
                 assert_eq!(state.value(), text);
             });
