@@ -3802,6 +3802,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Lime Code: the vertical scroll offset (`<= 0.0`) this editor will
+    /// have once it's laid out again: the one last set with
+    /// [`Self::set_scroll_y_f64`] or [`Self::set_scroll_offset`] when it
+    /// hasn't been applied yet (an editor that isn't drawn, such as one in a
+    /// hidden tab, keeps it pending), else [`Self::scroll_y_f64`]. Adjusting
+    /// the scroll twice before a layout must start from this one, or the
+    /// first adjustment is lost.
+    pub fn pending_scroll_y_f64(&self) -> f64 {
+        self.deferred_scroll_y_f64
+            .unwrap_or_else(|| self.effective_scroll_y_f64())
+    }
+
     /// Scroll vertically by `delta_y` in `f64` pixels without `f32` quantization.
     pub fn scroll_by_y_f64(&mut self, delta_y: f64, cx: &mut Context<Self>) {
         let current_x = self.scroll_handle.offset().x;
@@ -5795,6 +5807,31 @@ mod tests {
             a.update(cx, |a, cx| a.redo(&Redo, window, cx));
             assert_eq!(a.read(cx).value(), "abcd");
             assert_eq!(b.read(cx).undo_manager.undo_count(), 1);
+        });
+    }
+
+    /// Lime Code: a scroll set before the next layout is what
+    /// `pending_scroll_y_f64` reports, so a second adjustment builds on it.
+    #[gpui::test]
+    fn pending_scroll_reports_a_scroll_not_applied_yet(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let text = "line\n".repeat(200);
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            crate::input::EditorState::new(window, cx).default_value(text)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.update(cx, |state, cx| {
+            assert_eq!(state.pending_scroll_y_f64(), state.scroll_y_f64());
+            state.set_scroll_y_f64(-40.0, cx);
+            assert_eq!(state.pending_scroll_y_f64(), -40.0);
+            let y = state.pending_scroll_y_f64() - 20.0;
+            state.set_scroll_y_f64(y, cx);
+            assert_eq!(state.pending_scroll_y_f64(), -60.0);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.scroll_y_f64(), -60.0);
+            assert_eq!(state.pending_scroll_y_f64(), -60.0);
         });
     }
 
