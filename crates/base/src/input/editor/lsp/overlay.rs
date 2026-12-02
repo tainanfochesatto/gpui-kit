@@ -170,6 +170,59 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let provider = self.extras.lsp.completion_provider.clone();
+        let resolving = provider
+            .as_ref()
+            .and_then(|provider| provider.resolve_completion(item, cx));
+        let before = self.text.clone();
+        let start = self.insert_completion_item(item, fallback_range, window, cx);
+        let Some(provider) = provider else {
+            return;
+        };
+        let Some(resolving) = resolving else {
+            provider.completion_accepted(item, window, cx);
+            return;
+        };
+        // Lime Code: the import a TypeScript completion adds only comes
+        // with the resolved item. It goes in when that comes, as VSCode
+        // does: only edits before the completion, and only if the text
+        // before it is still what their positions are in.
+        let had_edits = item
+            .additional_text_edits
+            .as_ref()
+            .is_some_and(|edits| !edits.is_empty());
+        let original = item.clone();
+        self.extras.lsp._completion_resolve_task = cx.spawn_in(window, async move |this, cx| {
+            let resolved = resolving.await.ok();
+            _ = this.update_in(cx, |this, window, cx| {
+                let item = resolved.unwrap_or(original);
+                let edits: Vec<lsp_types::TextEdit> = item
+                    .additional_text_edits
+                    .iter()
+                    .flatten()
+                    .filter(|_| !had_edits)
+                    .filter(|edit| before.position_to_offset(&edit.range.end) <= start)
+                    .cloned()
+                    .collect();
+                let unchanged = start <= this.text.len()
+                    && this.text.slice(0..start).to_string() == before.slice(0..start).to_string();
+                if !edits.is_empty() && unchanged {
+                    this.apply_text_edits(&edits, window, cx);
+                }
+                provider.completion_accepted(&item, window, cx);
+            });
+        });
+    }
+
+    /// Inserts `item`, with the `additionalTextEdits` it has; returns where
+    /// the text it replaced started.
+    fn insert_completion_item(
+        &mut self,
+        item: &CompletionItem,
+        fallback_range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
         let mut range = fallback_range;
         let mut new_text = item.label.clone();
         if let Some(edit) = item.text_edit.as_ref() {
@@ -218,6 +271,7 @@ impl InputBaseState<EditorMode> {
         }
         self.completion_inserting = false;
         self.focus(window, cx);
+        range.start
     }
 
     /// Lime Code: `item`'s `additionalTextEdits` as byte ranges, without any

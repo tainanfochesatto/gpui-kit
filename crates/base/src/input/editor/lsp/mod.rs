@@ -70,6 +70,8 @@ pub struct Lsp {
     /// take effect without a refetch.
     pub(crate) semantic_tokens: Vec<(lsp_types::Range, SharedString)>,
     pub(crate) _hover_task: Task<Result<()>>,
+    /// Lime Code: resolving the completion just inserted.
+    pub(crate) _completion_resolve_task: Task<()>,
     pub(crate) _definition_task: Task<Result<()>>,
     pub(crate) _document_color_task: Task<()>,
     pub(crate) _semantic_tokens_task: Task<()>,
@@ -90,6 +92,7 @@ impl Default for Lsp {
             document_colors: vec![],
             semantic_tokens: vec![],
             _hover_task: Task::ready(Ok(())),
+            _completion_resolve_task: Task::ready(()),
             _definition_task: Task::ready(Ok(())),
             _document_color_task: Task::ready(()),
             _semantic_tokens_task: Task::ready(()),

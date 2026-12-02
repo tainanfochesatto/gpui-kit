@@ -206,6 +206,26 @@ pub trait CompletionProvider {
     ///
     /// This is called on the main thread.
     fn is_completion_trigger(&self, offset: usize, new_text: &str, cx: &mut App) -> bool;
+
+    /// Lime Code: fills in an accepted `item` (`completionItem/resolve`),
+    /// for what a server only sends then: a TypeScript auto-import's
+    /// `additionalTextEdits`. `None`: nothing to ask.
+    ///
+    /// The item is inserted right away; the answer's `additionalTextEdits`
+    /// (positions in the text the item was offered for, before the editor's
+    /// own) follow when it comes, if the item had none and the text before
+    /// the completion hasn't changed meanwhile, as VSCode does.
+    fn resolve_completion(
+        &self,
+        _item: &CompletionItem,
+        _cx: &mut App,
+    ) -> Option<Task<Result<CompletionItem>>> {
+        None
+    }
+
+    /// Lime Code: `item` was inserted (resolved, when it was): run its
+    /// `command`, as VSCode does after a suggestion is accepted.
+    fn completion_accepted(&self, _item: &CompletionItem, _window: &mut Window, _cx: &mut App) {}
 }
 
 pub(crate) struct InlineCompletion {

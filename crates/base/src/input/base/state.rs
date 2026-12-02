@@ -5921,6 +5921,94 @@ mod tests {
         });
     }
 
+    /// Lime Code: a completion is inserted right away; the import its
+    /// resolved item brings follows, then its command runs.
+    #[gpui::test]
+    fn completion_resolves_its_import_after_inserting(cx: &mut TestAppContext) {
+        use crate::input::{CompletionProvider, EditorState};
+        use gpui::Task;
+        use lsp_types::{
+            CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, Position,
+            Range, TextEdit,
+        };
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct Provider {
+            accepted: RefCell<Vec<Option<Vec<TextEdit>>>>,
+        }
+
+        impl CompletionProvider for Provider {
+            fn is_completion_trigger(&self, _: usize, _: &str, _: &mut App) -> bool {
+                false
+            }
+
+            fn completions(
+                &self,
+                _: &Rope,
+                _: usize,
+                _: CompletionContext,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Task<anyhow::Result<CompletionResponse>> {
+                Task::ready(Ok(CompletionResponse::Array(vec![])))
+            }
+
+            fn resolve_completion(
+                &self,
+                item: &CompletionItem,
+                _: &mut App,
+            ) -> Option<Task<anyhow::Result<CompletionItem>>> {
+                let mut item = item.clone();
+                item.additional_text_edits = Some(vec![TextEdit::new(
+                    Range::new(Position::new(0, 0), Position::new(0, 0)),
+                    "import { formatDate } from './util';\n".into(),
+                )]);
+                Some(Task::ready(Ok(item)))
+            }
+
+            fn completion_accepted(&self, item: &CompletionItem, _: &mut Window, _: &mut App) {
+                self.accepted
+                    .borrow_mut()
+                    .push(item.additional_text_edits.clone());
+            }
+        }
+
+        cx.update(crate::init);
+        let text = "const a = 1;\nformatD";
+        let (state, cx) =
+            cx.add_window_view(|window, cx| EditorState::new(window, cx).default_value(text));
+        let provider = Rc::new(Provider::default());
+        let item = CompletionItem {
+            label: "formatDate".into(),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
+                Range::new(Position::new(1, 0), Position::new(1, 7)),
+                "formatDate".into(),
+            ))),
+            ..Default::default()
+        };
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.extras.lsp.completion_provider = Some(provider.clone());
+                let len = state.text.len();
+                state.set_selected_range(len..len, cx);
+                state.insert_completion(&item, len..len, window, cx);
+                // Inserted before the answer comes.
+                assert_eq!(state.value(), "const a = 1;\nformatDate");
+            });
+        });
+        cx.run_until_parked();
+        state.update(cx, |state, _| {
+            assert_eq!(
+                state.value(),
+                "import { formatDate } from './util';\nconst a = 1;\nformatDate"
+            );
+            assert_eq!(state.cursor(), state.text.len());
+        });
+        assert_eq!(provider.accepted.borrow().len(), 1);
+        assert!(provider.accepted.borrow()[0].is_some());
+    }
+
     /// Lime Code: a code action's edits apply as one undo step, with
     /// positions in the text before them, two insertions at one place in
     /// order, an overlapping edit dropped, and the caret kept on its text.
