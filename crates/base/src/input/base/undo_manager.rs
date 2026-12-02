@@ -73,6 +73,9 @@ pub(crate) struct UndoManager {
     pending: Option<PendingTransaction>,
     pending_intent: Option<EditIntent>,
     coalescing_boundary: bool,
+    /// Lime Code: the next batch goes into the last transaction, whatever
+    /// its intent (see `set_join_next`).
+    join_next: bool,
 }
 
 impl UndoManager {
@@ -85,7 +88,15 @@ impl UndoManager {
             pending: None,
             pending_intent: None,
             coalescing_boundary: false,
+            join_next: false,
         }
+    }
+
+    /// Lime Code: while set, the next batch is added to the last
+    /// transaction rather than becoming its own, so one undo takes both
+    /// back: a completion's import that comes after the completion went in.
+    pub(super) fn set_join_next(&mut self, join: bool) {
+        self.join_next = join;
     }
 
     /// The intent requested for the next recorded change, taken by the edit
@@ -188,6 +199,15 @@ impl UndoManager {
         }
 
         self.redo_transactions.clear();
+        if std::mem::take(&mut self.join_next)
+            && let Some(previous) = self.undo_transactions.last_mut()
+        {
+            previous.last_batch_len = changes.len();
+            previous.recorded_changes += changes.len();
+            previous.changes.extend(changes);
+            self.coalescing_boundary = true;
+            return;
+        }
         let can_coalesce = !self.coalescing_boundary
             && intent != EditIntent::Atomic
             && self.undo_transactions.last().is_some_and(|previous| {
@@ -338,6 +358,7 @@ impl UndoManager {
         self.pending = None;
         self.pending_intent = None;
         self.coalescing_boundary = false;
+        self.join_next = false;
     }
 
     pub(super) fn undo(&mut self) -> Option<Replay> {
@@ -402,6 +423,10 @@ impl SharedUndoManager {
 
     pub(super) fn set_pending_intent(&self, intent: EditIntent) {
         self.0.borrow_mut().set_pending_intent(intent)
+    }
+
+    pub(super) fn set_join_next(&self, join: bool) {
+        self.0.borrow_mut().set_join_next(join)
     }
 
     pub(super) fn record_transaction(&self, change: Change, intent: EditIntent) -> bool {

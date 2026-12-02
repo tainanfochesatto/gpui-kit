@@ -4830,6 +4830,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.apply_text_edits_joined(edits, false, window, cx);
+    }
+
+    /// `apply_text_edits`; with `join`, into the last undo step rather than
+    /// a step of their own.
+    pub(crate) fn apply_text_edits_joined(
+        &mut self,
+        edits: &[lsp_types::TextEdit],
+        join: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut kept: Vec<(Range<usize>, String)> = Vec::new();
         for edit in edits {
             let start = self.text.position_to_offset(&edit.range.start);
@@ -4878,7 +4890,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         let after = map(selected.start)..map(selected.end);
 
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        self.undo_manager.set_join_next(join);
         self.replace_text_in_ranges(&kept, window, cx);
+        // Not left set when nothing was recorded.
+        self.undo_manager.set_join_next(false);
         let len = self.text.len();
         let after = after.start.min(len)..after.end.min(len);
         self.set_selected_range_with_direction(after, reversed, cx);
@@ -6007,6 +6022,14 @@ mod tests {
         });
         assert_eq!(provider.accepted.borrow().len(), 1);
         assert!(provider.accepted.borrow()[0].is_some());
+        // One undo takes the completion and its import back, as in VSCode.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), "const a = 1;\nformatD");
+                assert_eq!(state.undo_manager.undo_count(), 0);
+            });
+        });
     }
 
     /// Lime Code: a code action's edits apply as one undo step, with
