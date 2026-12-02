@@ -5810,6 +5810,49 @@ mod tests {
         });
     }
 
+    /// Lime Code: a completion's `additionalTextEdits` (an auto-import)
+    /// apply with it, as one undo step, leaving one caret after the
+    /// completion.
+    #[gpui::test]
+    fn completion_applies_its_additional_edits(cx: &mut TestAppContext) {
+        use lsp_types::{CompletionItem, CompletionTextEdit, Position, Range, TextEdit};
+        cx.update(crate::init);
+        let text = "<?php\nnamespace A;\n\n$g = new Gree";
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            crate::input::EditorState::new(window, cx).default_value(text)
+        });
+        let edit = |l1, c1, l2, c2, text: &str| {
+            TextEdit::new(
+                Range::new(Position::new(l1, c1), Position::new(l2, c2)),
+                text.to_string(),
+            )
+        };
+        let item = CompletionItem {
+            label: "Greeter".into(),
+            text_edit: Some(CompletionTextEdit::Edit(edit(3, 9, 3, 13, "Greeter"))),
+            additional_text_edits: Some(vec![
+                edit(1, 12, 3, 0, "\n\nuse M\\Greeter;\n\n"),
+                // Overlaps the completion: dropped.
+                edit(3, 10, 3, 11, "x"),
+            ]),
+            ..Default::default()
+        };
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                let len = state.text.len();
+                state.insert_completion(&item, len..len, window, cx);
+                assert_eq!(
+                    state.value(),
+                    "<?php\nnamespace A;\n\nuse M\\Greeter;\n\n$g = new Greeter"
+                );
+                assert_eq!(state.selections.iter().count(), 1);
+                assert_eq!(state.cursor(), state.text.len());
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), text);
+            });
+        });
+    }
+
     /// Lime Code: a scroll set before the next layout is what
     /// `pending_scroll_y_f64` reports, so a second adjustment builds on it.
     #[gpui::test]

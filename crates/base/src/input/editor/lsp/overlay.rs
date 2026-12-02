@@ -189,11 +189,64 @@ impl InputBaseState<EditorMode> {
             new_text.clone_from(insert_text);
             range = range.end..range.end;
         }
+        // Lime Code: the item's `additionalTextEdits` (a PHP or TypeScript
+        // auto-import: `use App\Models\User;` at the top) are applied with
+        // it, as one edit that one undo takes back, like VSCode. Their
+        // positions are in the text before the completion, as the protocol
+        // says; one overlapping the completion, or an earlier one, is
+        // dropped (the protocol forbids it).
+        let additional = self.additional_completion_edits(item, &range);
         self.completion_inserting = true;
-        let range = self.range_to_utf16(&range);
-        self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
+        if additional.is_empty() {
+            let range = self.range_to_utf16(&range);
+            self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
+        } else {
+            let mut edits = Vec::with_capacity(additional.len() + 1);
+            edits.push((range.clone(), new_text.clone()));
+            edits.extend(additional);
+            self.replace_text_in_ranges(&edits, window, cx);
+            // The batch leaves a caret at the end of each edit: one, at the
+            // end of the completion, where it would be without the imports.
+            let shift: isize = edits[1..]
+                .iter()
+                .filter(|(other, _)| other.start < range.start)
+                .map(|(other, text)| text.len() as isize - other.len() as isize)
+                .sum();
+            let caret = ((range.start as isize + shift).max(0) as usize + new_text.len())
+                .min(self.text.len());
+            self.set_selected_range(caret..caret, cx);
+        }
         self.completion_inserting = false;
         self.focus(window, cx);
+    }
+
+    /// Lime Code: `item`'s `additionalTextEdits` as byte ranges, without any
+    /// that overlaps the completion's `range` or one kept before it.
+    fn additional_completion_edits(
+        &self,
+        item: &CompletionItem,
+        range: &Range<usize>,
+    ) -> Vec<(Range<usize>, String)> {
+        let mut kept: Vec<(Range<usize>, String)> = Vec::new();
+        for edit in item.additional_text_edits.iter().flatten() {
+            let start = self.text.position_to_offset(&edit.range.start);
+            let end = self.text.position_to_offset(&edit.range.end).max(start);
+            let overlaps = |other: &Range<usize>| start < other.end && other.start < end;
+            let touches_insertion = |other: &Range<usize>| {
+                // Two insertions at one place have no order to apply in.
+                start == end && other.start == other.end && start == other.start
+            };
+            if overlaps(range)
+                || touches_insertion(range)
+                || kept
+                    .iter()
+                    .any(|(other, _)| overlaps(other) || touches_insertion(other))
+            {
+                continue;
+            }
+            kept.push((start..end, edit.new_text.clone()));
+        }
+        kept
     }
 
     #[doc(hidden)]
