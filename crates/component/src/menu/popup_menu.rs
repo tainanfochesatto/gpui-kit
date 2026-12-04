@@ -65,8 +65,9 @@ pub enum PopupMenuItem {
     Submenu {
         icon: Option<Icon>,
         label: SharedString,
-        /// Draws the label in place of the plain `label` text, which stays
-        /// the accessible name (e.g. a label with a letter underlined).
+        /// Lime Code: draws the label in place of the plain `label` text,
+        /// which stays the accessible name (e.g. a label with a letter
+        /// underlined).
         render_label: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
         disabled: bool,
         menu: Entity<PopupMenu>,
@@ -118,8 +119,9 @@ impl PopupMenuItem {
         }
     }
 
-    /// Draw a submenu item's label with `render` instead of its plain text,
-    /// which remains its accessible name. Other items are left unchanged.
+    /// Lime Code: draw a submenu item's label with `render` instead of its
+    /// plain text, which remains its accessible name. Other items are left
+    /// unchanged.
     pub fn render_label<F, E>(mut self, render: F) -> Self
     where
         F: Fn(&mut Window, &mut App) -> E + 'static,
@@ -740,8 +742,8 @@ impl PopupMenu {
         self.submenu_with_icon(None, label, window, cx, f)
     }
 
-    /// Add a Submenu whose label is drawn by `render_label` (e.g. with a
-    /// letter underlined); `label` is its accessible name.
+    /// Lime Code: add a Submenu whose label is drawn by `render_label` (e.g.
+    /// with a letter underlined); `label` is its accessible name.
     pub fn submenu_element<R, E>(
         self,
         label: impl Into<SharedString>,
