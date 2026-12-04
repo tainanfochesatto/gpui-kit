@@ -65,6 +65,9 @@ pub enum PopupMenuItem {
     Submenu {
         icon: Option<Icon>,
         label: SharedString,
+        /// Draws the label in place of the plain `label` text, which stays
+        /// the accessible name (e.g. a label with a letter underlined).
+        render_label: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
         disabled: bool,
         menu: Entity<PopupMenu>,
     },
@@ -109,9 +112,25 @@ impl PopupMenuItem {
         PopupMenuItem::Submenu {
             icon: None,
             label: label.into(),
+            render_label: None,
             disabled: false,
             menu,
         }
+    }
+
+    /// Draw a submenu item's label with `render` instead of its plain text,
+    /// which remains its accessible name. Other items are left unchanged.
+    pub fn render_label<F, E>(mut self, render: F) -> Self
+    where
+        F: Fn(&mut Window, &mut App) -> E + 'static,
+        E: IntoElement,
+    {
+        if let PopupMenuItem::Submenu { render_label, .. } = &mut self {
+            *render_label = Some(Rc::new(move |window, cx| {
+                render(window, cx).into_any_element()
+            }));
+        }
+        self
     }
 
     /// Create a separator menu item.
@@ -719,6 +738,27 @@ impl PopupMenu {
         f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) -> Self {
         self.submenu_with_icon(None, label, window, cx, f)
+    }
+
+    /// Add a Submenu whose label is drawn by `render_label` (e.g. with a
+    /// letter underlined); `label` is its accessible name.
+    pub fn submenu_element<R, E>(
+        self,
+        label: impl Into<SharedString>,
+        render_label: R,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self
+    where
+        R: Fn(&mut Window, &mut App) -> E + 'static,
+        E: IntoElement,
+    {
+        let mut menu = self.submenu_with_icon(None, label, window, cx, f);
+        if let Some(item) = menu.menu_items.pop() {
+            menu.menu_items.push(item.render_label(render_label));
+        }
+        menu
     }
 
     /// Add a Submenu item with icon
@@ -1481,6 +1521,7 @@ impl PopupMenu {
             PopupMenuItem::Submenu {
                 icon,
                 label,
+                render_label,
                 menu,
                 disabled,
             } => this
@@ -1513,7 +1554,10 @@ impl PopupMenu {
                                 .gap_2()
                                 .items_center()
                                 .justify_between()
-                                .child(label.clone())
+                                .child(match render_label {
+                                    Some(render) => render(window, cx),
+                                    None => label.clone().into_any_element(),
+                                })
                                 .child(
                                     Icon::new(if LayoutDirection::global(cx).is_rtl() {
                                         IconName::ChevronLeft
@@ -1746,6 +1790,36 @@ mod tests {
         );
         assert_eq!(PopupMenuItem::separator().a11y_label(), None);
         assert_eq!(PopupMenuItem::element(|_, _| div()).a11y_label(), None);
+    }
+
+    #[gpui::test]
+    fn submenu_draws_its_custom_label(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            PopupMenu::new(cx).submenu_element(
+                "Open Recent",
+                |_, _| {
+                    div()
+                        .debug_selector(|| "custom-submenu-label".into())
+                        .child("Open Recent")
+                },
+                window,
+                cx,
+                |menu, _, _| menu,
+            )
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("custom-submenu-label").is_some());
+    }
+
+    #[gpui::test]
+    fn submenu_render_label_keeps_the_accessible_name(cx: &mut gpui::TestAppContext) {
+        let submenu = cx.update(|cx| cx.new(|cx| PopupMenu::new(cx)));
+        let item = PopupMenuItem::submenu("More", submenu).render_label(|_, _| div());
+        assert_eq!(item.a11y_label(), Some("More".into()));
+        // Other items ignore it.
+        let item = PopupMenuItem::new("Open").render_label(|_, _| div());
+        assert!(matches!(item, PopupMenuItem::Item { .. }));
     }
 
     #[gpui::test]
